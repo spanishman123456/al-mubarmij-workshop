@@ -1,29 +1,42 @@
-import { closeDatabase, persistDatabase } from "./db/index.js";
+import { closeDatabase, flushDatabase, persistDatabase } from "./db/index.js";
+import { closeRemoteSnapshot } from "./db/remoteSnapshot.js";
 import { logError } from "./createApp.js";
 
 let shuttingDown = false;
 
 export function registerGracefulShutdown(server) {
-  const shutdown = (signal) => {
+  const shutdown = async (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(JSON.stringify({ scope: "server.shutdown", signal, at: new Date().toISOString() }));
-
-    server.close((err) => {
-      try {
-        persistDatabase();
-        closeDatabase();
-      } catch (e) {
-        logError("server.shutdown.db", e);
-      }
-      if (err) logError("server.shutdown", err);
-      process.exit(err ? 1 : 0);
-    });
 
     setTimeout(() => {
       logError("server.shutdown", new Error("forced exit after timeout"));
       process.exit(1);
     }, 10000).unref();
+
+    const closed = new Promise((resolve) => server.close(resolve));
+    server.closeIdleConnections?.();
+
+    // Save first, while connections drain: an idle free instance is stopped with SIGTERM,
+    // and anything not yet copied to PostgreSQL would be lost with its filesystem.
+    try {
+      persistDatabase();
+      await flushDatabase();
+    } catch (e) {
+      logError("server.shutdown.db", e);
+    }
+
+    const err = await closed;
+    try {
+      closeDatabase();
+      await flushDatabase(); // writes made by requests that finished while draining
+      await closeRemoteSnapshot();
+    } catch (e) {
+      logError("server.shutdown.db", e);
+    }
+    if (err) logError("server.shutdown", err);
+    process.exit(err ? 1 : 0);
   };
 
   process.on("SIGINT", () => shutdown("SIGINT"));
