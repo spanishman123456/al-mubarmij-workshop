@@ -1,9 +1,14 @@
 # Render Blueprint — student pilot (batch 07)
 # https://render.com/docs/blueprint-spec
+#
+# Free plan: no persistent disk, and the instance sleeps after 15 idle minutes (about a
+# minute to wake). The SQLite file is rebuilt from a copy kept in a free PostgreSQL
+# (DATABASE_URL), so progress survives restarts. See server/db/remoteSnapshot.js.
 services:
   - type: web
     name: al-mubarmij-workshop
     runtime: node
+    plan: free
     buildCommand: npm install --include=dev && npm run build
     startCommand: npm start
     envVars:
@@ -17,13 +22,13 @@ services:
         value: "1"
       - key: VITE_PUBLISHED_DAYS
         value: "1"
+      # The PostgreSQL that keeps the database copy. Set by hand in the dashboard (it
+      # holds a password); sync: false means a Blueprint sync never overwrites it.
+      - key: DATABASE_URL
+        sync: false
       # Set in Render dashboard (secrets — not in git):
       # TEACHER_BCRYPT_HASH — npm run hash:teacher-password locally
       # APP_URL — https://your-service.onrender.com
       # ALLOWED_ORIGINS — same as APP_URL
       # REVOKE_TEACHER_SESSIONS=1 — once after password rotation
       # APP_COMMIT_SHA — optional, set at deploy
-    disk:
-      name: platform-data
-      mountPath: /opt/render/project/src/server/data
-      sizeGB: 1
