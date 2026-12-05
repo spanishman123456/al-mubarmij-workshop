@@ -3,6 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SCHEMA_SQL } from "./schema.js";
+import {
+  flushSnapshot,
+  loadSnapshot,
+  queueSnapshot,
+  remoteSnapshotEnabled,
+  remoteSnapshotStatus,
+} from "./remoteSnapshot.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DB_PATH = path.join(__dirname, "..", "data", "platform.db");
@@ -79,6 +86,9 @@ export function persistDatabase() {
       }
       atomicWriteFile(dbPath, buffer);
       writeCount += 1;
+      // On a host with no persistent disk the file above is lost on restart; the copy
+      // in PostgreSQL is the one that survives.
+      if (remoteSnapshotEnabled()) queueSnapshot(buffer);
     } while (persistAgain);
   } finally {
     persisting = false;
@@ -88,15 +98,36 @@ export function persistDatabase() {
 export async function initDatabase() {
   if (db) return db;
   const SQL = await initSqlJs({ locateFile: () => WASM_PATH });
+
+  if (remoteSnapshotEnabled()) {
+    const saved = await loadSnapshot();
+    if (saved) {
+      db = new SQL.Database(new Uint8Array(saved));
+      runSchema(db);
+      // Keep the local file in step, for tools that read it.
+      persistDatabase();
+      return db;
+    }
+    // Nothing stored yet: start from a local file if one is there (a first import of an
+    // existing database), otherwise from an empty schema. persistDatabase uploads it.
+  }
+
   if (fs.existsSync(getDbPath())) {
     db = new SQL.Database(fs.readFileSync(getDbPath()));
+    runSchema(db);
+    if (remoteSnapshotEnabled()) persistDatabase();
   } else {
     db = new SQL.Database();
     runSchema(db);
     persistDatabase();
   }
-  runSchema(db);
   return db;
+}
+
+/** Push any copy still waiting for PostgreSQL. Await it before the process exits. */
+export async function flushDatabase() {
+  if (!remoteSnapshotEnabled()) return;
+  await flushSnapshot();
 }
 
 export function closeDatabase() {
@@ -118,6 +149,7 @@ export function getDatabaseStatus() {
     path: dbPath,
     exists: fs.existsSync(dbPath),
     writeCount,
+    remote: remoteSnapshotStatus(),
   };
 }
 
